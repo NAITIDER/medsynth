@@ -1,0 +1,688 @@
+\documentclass[11pt,a4paper]{report}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[french]{babel}
+\usepackage{lmodern}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage[hidelinks]{hyperref}
+\captionsetup{font=small,labelfont=bf}
+\definecolor{accent}{HTML}{1F5FBF}
+\setlength{\parskip}{4pt}
+
+\begin{document}
+
+% ------------------------------------------------------------ Page de titre
+\begin{titlepage}
+\centering
+{\large EMSI \par}
+\vspace{0.3cm}
+{\large Module IA générative visuelle --- 5\textsuperscript{e} année cycle ingénieur\par}
+\vspace{3cm}
+{\Huge\bfseries MedSynth\par}
+\vspace{0.6cm}
+{\LARGE Génération conditionnelle de patches histologiques par diffusion pour améliorer la classification des classes rares\par}
+\vspace{2.5cm}
+{\large Rapport de projet\par}
+\vspace{2cm}
+{\large
+\begin{tabular}{ll}
+\textbf{Yassine Nait Ider} & Données, prétraitement et classifieurs\\[2pt]
+\textbf{Souhaib Madhour} & Modèles de diffusion et guidage\\[2pt]
+\textbf{Siham Essaji} & Filtre de qualité et évaluation\\
+\end{tabular}\par}
+\vfill
+{\large Décembre 2026\par}
+\vspace{0.5cm}
+{\small Les images générées dans ce projet sont des échantillons expérimentaux, pas des données diagnostiques validées.\par}
+\end{titlepage}
+
+% ------------------------------------------------------------ Résumé
+\chapter*{Résumé}
+\addcontentsline{toc}{chapter}{Résumé}
+Un classifieur entraîné sur des données déséquilibrées néglige les classes peu représentées. MedSynth étudie si des images produites par un modèle de diffusion conditionnel (DDPM), puis filtrées, améliorent la reconnaissance des classes rares du jeu PathMNIST. Trois tissus (mucus, muqueuse normale, stroma) sont réduits à 5\,\% de leurs images, ce qui laisse un train contrôlé de 65\,967 images de $28\times28$ pixels. Un U-Net de 27\,millions de paramètres est entraîné de zéro avec 10\,\% d'étiquettes masquées, puis échantillonné avec le Classifier-Free Guidance (CFG).
+
+Avec un poids de guidage $w=2$, la fidélité à la classe des images rares générées passe de 77,1\,\% à 99,6\,\%, sans quasi-copie détectée du train. Un ResNet-18 identique est entraîné dans quatre conditions sur trois graines. Sur le test officiel externe, les images synthétiques seules (C) battent les données réelles seules (F1 macro 0,793 contre 0,768) mais restent sous l'augmentation classique (0,834). La combinaison augmentation classique + images synthétiques filtrées au ratio 3 (CB) donne le meilleur F1 macro, $0{,}857\pm0{,}016$ : un gain de $+0{,}023\pm0{,}019$, positif pour chaque graine mais non significatif. La perte de 0,10 à 0,14 de F1 entre validation et test montre que le changement de centre clinique, plus que la rareté, est la limite principale.
+
+\textbf{Mots-clés :} modèles de diffusion, Classifier-Free Guidance, augmentation de données, déséquilibre de classes, histopathologie, PathMNIST.
+
+% ------------------------------------------------------------ Répartition
+\chapter*{Répartition du travail}
+\addcontentsline{toc}{chapter}{Répartition du travail}
+Le projet suit une chaîne de sept étapes, partagée en trois responsabilités. Chaque membre présente les slides associées à l'oral (environ deux minutes chacun). Les trois membres ont relu l'ensemble et doivent pouvoir répondre sur toute la chaîne.
+
+\begin{table}[H]
+\centering
+\caption{Répartition des responsabilités, des chapitres et des slides}
+\begin{tabular}{p{3.2cm}p{5.2cm}p{3.4cm}p{2.6cm}}
+\toprule
+Membre & Responsabilités & Chapitres du rapport & Slides (oral)\\
+\midrule
+\textbf{Yassine Nait Ider} & Données, déséquilibre, train réduit ; ResNet-18, augmentation classique ; expériences A, B, C, CB & 1, 4, 5.3, 8 & 1--3 et 10\\
+\addlinespace
+\textbf{Souhaib Madhour} & DDPM inconditionnel et conditionnel, choix de l'échantillonneur, Classifier-Free Guidance & 2, 3, 5.1--5.2 & 4--6\\
+\addlinespace
+\textbf{Siham Essaji} & Classifieurs auxiliaires gelés, filtre de qualité, mesures de fidélité et de diversité, évaluation finale sur le test & 6, 7 & 7--9\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\tableofcontents
+
+% ============================================================ 1
+\chapter{Introduction}
+
+\section{Sujet}
+MedSynth génère des patches histologiques de côlon, colorés à l'hématoxyline-éosine (H\&E), à l'aide d'un modèle de diffusion conditionnel. Le but est d'enrichir les classes peu représentées d'un jeu de classification, puis de mesurer si ces images améliorent réellement un classifieur.
+
+\section{Problématique}
+Un classifieur entraîné sur des données déséquilibrées favorise les classes fréquentes : se tromper sur une classe rare coûte peu dans la perte moyenne. En histopathologie, collecter et annoter davantage de lames est lent et coûteux. Les modèles génératifs offrent une alternative, mais deux questions restent ouvertes : les images synthétiques aident-elles vraiment un classifieur, et le générateur se contente-t-il de recopier ses images d'entraînement ?
+
+\begin{quote}
+\textbf{Question de recherche.} Des images produites par un DDPM conditionnel, puis filtrées, améliorent-elles le F1 macro et le rappel des classes rendues rares de PathMNIST, sans que le générateur recopie le train ?
+\end{quote}
+
+\section{Objectifs}
+\begin{enumerate}
+\item Rendre trois classes de PathMNIST artificiellement rares (5\,\% de leurs images) dans un train réduit, reproductible et identique pour les trois membres.
+\item Entraîner un DDPM inconditionnel de référence, puis un DDPM conditionnel par embedding de classe, à la résolution native $28\times28$.
+\item Étudier une amélioration, le Classifier-Free Guidance, en comparant $w=0$, 2 et 4 avec une règle de choix fixée à l'avance.
+\item Construire un filtre de qualité explicite : confiance d'un classifieur auxiliaire et distance au plus proche voisin du train.
+\item Comparer un même ResNet-18 entraîné dans quatre conditions (A, B, C, CB) sur trois graines, avec un test externe ouvert une seule fois.
+\item Vérifier le risque de mémorisation et analyser honnêtement les limites.
+\end{enumerate}
+
+\section{Notions clés}
+\begin{itemize}
+\item \textbf{Déséquilibre de classes :} certaines classes ont beaucoup plus d'exemples que d'autres.
+\item \textbf{Fuite de données :} une information qui ne devrait pas être disponible à l'entraînement s'y retrouve (par exemple une image du test utilisée pour régler un seuil).
+\item \textbf{F1 macro :} moyenne non pondérée des F1 par classe ; une classe rare y compte autant qu'une classe fréquente.
+\item \textbf{DDPM :} modèle qui apprend à retirer progressivement un bruit gaussien ajouté à une image ; on génère en partant d'un bruit pur.
+\item \textbf{Classifier-Free Guidance :} technique qui pousse la génération vers la classe demandée en combinant une prédiction avec classe et une prédiction sans classe.
+\end{itemize}
+
+% ============================================================ 2
+\chapter{Étude bibliographique}
+
+\section{Modèles de diffusion}
+Ho \textit{et al.} \cite{ho2020} ont introduit les DDPM : un processus avant gaussien fixe et un réseau entraîné à prédire le bruit ajouté, avec une perte quadratique. Nichol et Dhariwal \cite{nichol2021} ont proposé un calendrier de bruit cosinus, mieux adapté aux petites images. Song \textit{et al.} \cite{song2021} ont introduit l'échantillonnage DDIM, qui réduit la génération de 1\,000 à une centaine de pas. Le débruiteur est en général un U-Net \cite{ronneberger2015}, un encodeur-décodeur avec connexions de saut.
+
+\section{Conditionnement et guidage}
+Dhariwal et Nichol \cite{dhariwal2021} guident l'échantillonnage avec le gradient d'un classifieur externe. Ho et Salimans \cite{ho2022} suppriment ce classifieur : un seul réseau est entraîné en masquant aléatoirement l'étiquette, et l'on combine à la génération les prédictions conditionnelle et inconditionnelle. Un seul scalaire $w$ règle alors le compromis entre fidélité à la classe et diversité.
+
+\section{Augmentation générative en imagerie médicale}
+Frid-Adar \textit{et al.} \cite{fridadar2018} ont montré que des lésions hépatiques générées par GAN améliorent un classifieur CNN. Kazerouni \textit{et al.} \cite{kazerouni2023} recensent l'usage croissant des modèles de diffusion en imagerie médicale. Sur des images naturelles, Azizi \textit{et al.} \cite{azizi2023} montrent que des données générées par diffusion améliorent la classification ImageNet, tout en restant moins utiles que la même quantité de données réelles.
+
+\section{Mémorisation}
+Carlini \textit{et al.} \cite{carlini2023} et Somepalli \textit{et al.} \cite{somepalli2023} montrent que les modèles de diffusion peuvent reproduire des images d'entraînement. C'est pourquoi nous comparons chaque image générée à son plus proche voisin du train.
+
+\section{Méthodes classiques face au déséquilibre}
+Trois familles existent : le rééchantillonnage ou la pondération de la perte, l'augmentation classique (rotations, symétries, variations de couleur ; Tellez \textit{et al.} \cite{tellez2019} pour la coloration en pathologie), et l'augmentation générative (GAN puis diffusion). MedSynth compare directement les deux dernières, avec le même classifieur \cite{he2016} et les mêmes hyperparamètres. Les données proviennent de NCT-CRC-HE-100K \cite{kather2019}, dans sa version MedMNIST \cite{yang2023}.
+
+\begin{table}[H]
+\centering
+\caption{Synthèse des travaux connexes et de leur usage dans MedSynth}
+\begin{tabular}{p{4.8cm}p{5.2cm}p{4.6cm}}
+\toprule
+Travail & Apport & Usage dans MedSynth\\
+\midrule
+Ho \textit{et al.} 2020 \cite{ho2020} & DDPM, perte sur le bruit & Base du générateur\\
+Nichol, Dhariwal 2021 \cite{nichol2021} & Calendrier cosinus & $T=1000$, cosinus\\
+Song \textit{et al.} 2021 \cite{song2021} & DDIM, 100 pas & Échantillonneur (\,$\eta=1$\,)\\
+Ho, Salimans \cite{ho2022} & Guidage sans classifieur & Amélioration étudiée\\
+Carlini 2023, Somepalli 2023 & Mémorisation des diffusions & Contrôle des quasi-copies\\
+Azizi \textit{et al.} 2023 \cite{azizi2023} & Synthétique utile mais < réel & Hypothèses de C et CB\\
+He \textit{et al.} 2016 \cite{he2016} & ResNet & Classifieur ResNet-18\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ============================================================ 3
+\chapter{Solution proposée}
+
+Le modèle retenu est un DDPM conditionnel échantillonné avec CFG ($w=2$), suivi d'un filtre de qualité. Les images acceptées s'ajoutent aux images réelles pour entraîner un ResNet-18 compact (figure~\ref{fig:chaine}).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  node distance=5mm and 4.5mm,
+  box/.style={draw, rounded corners=2pt, align=center, minimum width=34mm, minimum height=12mm, font=\footnotesize},
+  key/.style={box, draw=accent, fill=accent!8, line width=0.9pt},
+  arr/.style={-{Stealth[length=2mm]}, thick, gray!70!black}]
+\node[box] (train) {\textbf{Train réduit}\\65\,967 images $28\times28$\\MUC, NORM, STR à 5\,\%};
+\node[box, right=of train] (ddpm) {\textbf{DDPM conditionnel}\\U-Net, 27,2\,M param.\\+ embedding de classe};
+\node[box, right=of ddpm] (cfg) {\textbf{Génération CFG}\\DDIM 100 pas, $\eta=1$\\guidage $w=2$};
+\node[key, right=of cfg] (filt) {\textbf{Filtre de qualité}\\confiance $\geq$ seuil\\distance au train $>$ seuil};
+\node[box, below=11mm of filt] (lot) {\textbf{Lot synthétique}\\$r\times$ effectif réel\\$r\in\{1,3,10\}$};
+\node[box, left=of lot] (clf) {\textbf{ResNet-18 (28 px)}\\conditions A, B, C, CB\\3 graines chacune};
+\node[box, left=of clf] (val) {\textbf{Validation}\\10\,004 images\\époque, seuils, $w$};
+\node[box, left=of val] (test) {\textbf{Test officiel}\\7\,180 images\\ouvert une seule fois};
+\draw[arr] (train) -- (ddpm); \draw[arr] (ddpm) -- (cfg); \draw[arr] (cfg) -- (filt);
+\draw[arr] (filt) -- (lot); \draw[arr] (lot) -- (clf); \draw[arr] (clf) -- (val); \draw[arr] (val) -- (test);
+\draw[arr] (train.south) |- ++(0,-5mm) -| node[pos=0.25, above, font=\scriptsize]{images réelles} (clf.north);
+\end{tikzpicture}
+\caption{Schéma de la chaîne MedSynth. La ligne du haut génère et filtre les images rares ; la ligne du bas entraîne et évalue les classifieurs. Le train réduit alimente à la fois le générateur et les classifieurs ; le test n'est utilisé qu'une fois, à la fin.}
+\label{fig:chaine}
+\end{figure}
+
+\section{Entrées et sorties}
+\begin{itemize}
+\item \textbf{Débruiteur} $\epsilon_\theta$ : entrée = image bruitée $x_t \in [-1,1]^{3\times28\times28}$, pas de temps $t\in\{1,\dots,1000\}$, classe $y\in\{0,\dots,8\}$ ou 9 = « aucune classe » ; sortie = bruit prédit, de même forme.
+\item \textbf{Générateur complet} : entrée = classe demandée et bruit gaussien ; sortie = image RGB $28\times28$.
+\item \textbf{Classifieur} : entrée = image $3\times28\times28$ ; sortie = 9 scores, un par tissu.
+\end{itemize}
+
+\section{U-Net de débruitage}
+Nous utilisons l'architecture \texttt{UNet2DModel} de la bibliothèque \texttt{diffusers}, entraînée de zéro (27,16\,M paramètres). Le pas de temps est encodé par des fonctions sinusoïdales. La classe passe par une table d'embeddings de $10\times512$ (5\,120 paramètres de plus que le modèle inconditionnel). Les deux vecteurs sont additionnés et injectés dans chaque bloc résiduel.
+
+\begin{table}[H]
+\centering
+\caption{Blocs du U-Net de débruitage}
+\begin{tabular}{lccc}
+\toprule
+Bloc & Canaux & Résolution & Auto-attention\\
+\midrule
+Descente 0 & 128 & $28\times28$ & non\\
+Descente 1 & 256 & $14\times14$ & oui\\
+Descente 2 & 256 & $7\times7$ & oui\\
+Milieu & 256 & $7\times7$ & oui\\
+Remontée (symétrique) + connexions de saut & 256 / 256 / 128 & $7\to28$ & oui / oui / non\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Étapes de la diffusion}
+\begin{enumerate}
+\item \textbf{Diffusion avant.} On bruite $x_0$ selon $q(x_t\mid x_0)=\mathcal{N}(\sqrt{\bar\alpha_t}\,x_0,(1-\bar\alpha_t)I)$, avec un calendrier cosinus sur $T=1000$ pas.
+\item \textbf{Entraînement.} Le U-Net minimise $\mathbb{E}\,\lVert\epsilon-\epsilon_\theta(x_t,t,y)\rVert^2$. L'étiquette est remplacée par la classe nulle avec une probabilité de 0,1 : un seul réseau est à la fois conditionnel et inconditionnel.
+\item \textbf{Génération.} DDIM 100 pas, $\eta=1$, avec la prédiction guidée :
+\begin{equation}
+\hat\epsilon=(1+w)\,\epsilon_\theta(x_t,t,y)-w\,\epsilon_\theta(x_t,t,\varnothing).
+\end{equation}
+Avec $w=0$ on retrouve la génération conditionnelle simple ; plus $w$ augmente, plus l'image ressemble à sa classe, au prix de la diversité.
+\end{enumerate}
+
+\section{Classifieur ResNet-18 adapté au 28 pixels}
+Le ResNet-18 standard réduit l'image d'un facteur 4 dès l'entrée (convolution $7\times7$ de pas 2 puis max-pooling), ce qui ne laisse que $7\times7$ pixels à $28\times28$. Nous remplaçons la première couche par une convolution $3\times3$ de pas 1 et supprimons le max-pooling : les cartes restent à $28\times28$, puis $14$, $7$ et $4$ pixels (11,17\,M paramètres, sans poids préentraînés).
+
+\section{Filtre de qualité}
+Une image générée de classe $c$ est rejetée si :
+\begin{enumerate}
+\item la confiance d'un classifieur auxiliaire dans la classe $c$ est sous le 10\textsuperscript{e} centile des vraies images de validation de la classe $c$ ;
+\item sa distance $L_2$ au plus proche voisin du train réduit est sous le 1\textsuperscript{er} centile de cette même distance pour les vraies images de validation (signe de quasi-copie).
+\end{enumerate}
+Les seuils sont fixés par classe, sur la validation seulement. Le classifieur du filtre est distinct de celui qui mesure la fidélité (\texttt{clf\_eval}), pour ne pas juger les images avec l'outil qui les a sélectionnées.
+
+% ============================================================ 4
+\chapter{Expérimentation}
+
+\section{Jeu de données}
+PathMNIST (MedMNIST v3) est la version $28\times28$ de NCT-CRC-HE-100K : patches de côlon colorés H\&E, en 9 classes de tissu. Nous utilisons le fichier officiel \texttt{pathmnist.npz}, vérifié par empreinte MD5.
+\begin{itemize}
+\item \textbf{Format :} tableaux \texttt{uint8}, forme $(N, 28, 28, 3)$, valeurs 0 à 255, RGB.
+\item \textbf{Dimensions :} $28\times28$ pixels, résolution native conservée (aucun agrandissement).
+\item \textbf{Partitions officielles :} 89\,996 images de train, 10\,004 de validation, 7\,180 de test.
+\item \textbf{Test externe :} le test provient d'un autre centre clinique, avec une coloration différente. Aucune image n'est partagée entre partitions (contrôle MD5).
+\end{itemize}
+
+\section{Train réduit et classes rares}
+PathMNIST n'est que faiblement déséquilibré. Nous créons donc le déséquilibre en ne gardant que 5\,\% des images de trois classes : MUC (mucus), NORM (muqueuse normale) et STR (stroma). Le train réduit compte 65\,967 images ; son fichier d'indices a la même empreinte (\texttt{c22b6035\ldots}) sur les comptes des trois membres. Les images retirées ne servent nulle part.
+
+\begin{table}[H]
+\centering
+\caption{Nombre d'images par classe}
+\label{tab:donnees}
+\begin{tabular}{lrrr}
+\toprule
+Classe & Train officiel & Train réduit & Validation\\
+\midrule
+ADI (tissu adipeux) & 9\,366 & 9\,366 & 1\,041\\
+BACK (fond de lame) & 9\,509 & 9\,509 & 1\,057\\
+DEB (débris) & 10\,360 & 10\,360 & 1\,152\\
+LYM (lymphocytes) & 10\,401 & 10\,401 & 1\,156\\
+\textbf{MUC (mucus)} & 8\,006 & \textbf{400} & 890\\
+MUS (muscle lisse) & 12\,182 & 12\,182 & 1\,354\\
+\textbf{NORM (muqueuse normale)} & 7\,886 & \textbf{394} & 877\\
+\textbf{STR (stroma)} & 9\,401 & \textbf{470} & 1\,045\\
+TUM (épithélium tumoral) & 12\,885 & 12\,885 & 1\,432\\
+\midrule
+\textbf{Total} & 89\,996 & 65\,967 & 10\,004\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Une image de classe rare n'apparaît que dans 0,64\,\% des tirages d'un batch.
+
+\section{Prétraitement}
+\textbf{Pour le DDPM.} Les pixels sont ramenés dans $[-1,1]$ ($x/127{,}5-1$, aller-retour exact vérifié). Une augmentation diédrale (rotations de 90° et symétries) est appliquée : elle ne change pas le type de tissu (figure~\ref{fig:diedrale}).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.45\textwidth]{fig/augm_diedrale.png}
+\caption{Augmentation diédrale utilisée pour le DDPM : image originale (colonne 1) puis 7 tirages.}
+\label{fig:diedrale}
+\end{figure}
+
+\textbf{Calendrier de bruit.} Le calendrier cosinus détruit le signal plus progressivement que le calendrier linéaire : le premier pas où le rapport signal/bruit passe sous 1 est $t=497$ contre $t=260$, et seuls 6,5\,\% des pas sont du bruit quasi pur contre 32,7\,\% (figures~\ref{fig:schedule} et~\ref{fig:bruitage}).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{fig/schedule.png}
+\caption{Calendrier cosinus (retenu) contre linéaire : part du signal conservée $\bar\alpha_t$ et rapport signal/bruit en fonction de $t$.}
+\label{fig:schedule}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{fig/bruitage.png}
+\caption{Diffusion avant : la même image bruitée à des pas croissants, avec le calendrier linéaire (haut) et cosinus (bas).}
+\label{fig:bruitage}
+\end{figure}
+
+\textbf{Pour les classifieurs.} Même entrée $28\times28$ dans toutes les conditions. Les conditions B et CB ajoutent rotations, miroirs et une légère variation de luminosité, de contraste et de saturation ($\pm10\,\%$), tirée image par image (figure~\ref{fig:augmB}).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.45\textwidth]{fig/augm_B.png}
+\caption{Augmentation classique de la condition B : original (colonne 1) puis 7 tirages.}
+\label{fig:augmB}
+\end{figure}
+
+\section{Conditions d'entraînement des classifieurs}
+Les quatre conditions partagent l'architecture, le jeu réel de base, le prétraitement, l'optimiseur et les hyperparamètres.
+
+\begin{table}[H]
+\centering
+\caption{Conditions comparées}
+\begin{tabular}{lp{11cm}}
+\toprule
+Condition & Données d'entraînement\\
+\midrule
+A & Train réduit réel\\
+B & A + augmentation classique\\
+C & A + images synthétiques filtrées (ratio 10 : +12\,640 images)\\
+CB & A + augmentation classique + images synthétiques filtrées (ratios 1, 3 et 10)\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Le ratio $r$ ajoute $r$ fois l'effectif réel de chaque classe rare : $r=1$ donne +1\,264 images, $r=3$ donne +3\,792 images (soit 1\,600 MUC, 1\,576 NORM et 1\,880 STR au total, réel compris), $r=10$ donne +12\,640 images.
+
+\section{Validation et test}
+\begin{itemize}
+\item \textbf{Validation officielle :} choix de l'échantillonneur, du poids $w$, des seuils du filtre et de la meilleure époque (F1 macro, patience de 5 époques).
+\item \textbf{Test officiel :} verrouillé dans le code jusqu'à la fin, puis ouvert une seule fois sur les modèles gelés.
+\item \textbf{Protocole :} la condition CB a été ajoutée après la lecture des résultats de validation de A, B et C, mais \textbf{avant} l'ouverture du test.
+\item \textbf{Matériel :} GPU Tesla T4 (Kaggle), graines fixées, \texttt{cudnn} déterministe.
+\end{itemize}
+
+% ============================================================ 5
+\chapter{Résultats des modèles : entraînement}
+
+\begin{table}[H]
+\centering
+\caption{Paramètres d'entraînement}
+\label{tab:params}
+\small
+\begin{tabular}{p{2.6cm}p{3.6cm}p{3.6cm}p{3.6cm}}
+\toprule
+Paramètre & DDPM inconditionnel & DDPM conditionnel & Classifieurs A, B, C, CB\\
+\midrule
+Architecture & U-Net, 27,157\,M & U-Net + embedding, 27,162\,M & ResNet-18 28\,px, 11,17\,M\\
+Itérations / époques & 50\,000 it. ($\approx$97 ép.) & 50\,000 it. ($\approx$97 ép.) & 30 ép. max, arrêt anticipé (patience 5)\\
+Batch & 128 (515 batchs/ép.) & 128 & 256\\
+Optimiseur & AdamW, lr $2\cdot10^{-4}$, warm-up 1\,000 it. & idem & AdamW, lr $10^{-3}$, weight decay $10^{-4}$\\
+Calendrier & bruit cosinus, $T=1000$ & idem & lr cosinus\\
+Régularisation & dropout 0,1, clipping 1,0, EMA 0,999, fp16 & idem + étiquette masquée 10\,\% & augmentation (B, CB)\\
+Perte & MSE sur le bruit & idem & entropie croisée non pondérée\\
+Perte finale & 0,0485 & 0,0481 & ---\\
+Durée & $\approx$ 7,9\,h & 8,3\,h & 3 à 8 min par run (17\,s/époque)\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{DDPM inconditionnel (référence)}
+La perte descend de 1,06 à 0,09 dès le test de fumée (300 itérations), puis se stabilise vers 0,048 sans pic de gradient. La perte par niveau de bruit est presque identique sur le train réduit et la validation : le modèle n'apprend pas les images par cœur (figure~\ref{fig:courbesA}).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{fig/courbes_A.png}
+\caption{DDPM inconditionnel : perte d'entraînement, norme du gradient et perte par tranche de $t$ (train réduit et validation).}
+\label{fig:courbesA}
+\end{figure}
+
+\section{Choix de l'échantillonneur}
+Avec le DDIM déterministe ($\eta=0$, 100 pas), les images étaient trop contrastées : écart-type 1,25 à 1,45 fois celui du réel et 1,19\,\% de pixels saturés contre 0,014\,\% dans le réel (figure~\ref{fig:echant}, carrés tout blancs ou noirs). La cause est le dernier pas du calendrier cosinus ($\bar\alpha_{999}\approx2{,}4\cdot10^{-9}$), qui multiplie l'erreur sur $x_0$ par environ 20\,000. Le même modèle échantillonné en DDPM 1\,000 pas ne présente pas ce défaut, ce qui innocente l'entraînement.
+
+Une règle fixée à l'avance a comparé cinq échantillonneurs depuis le même bruit et retenu \textbf{DDIM 100 pas, $\eta=1$, avec troncature} : 0,0008\,\% de pixels saturés, écarts-types à 0,95--0,97 du réel, 0,15\,s par image, soit 10 fois plus rapide que le DDPM 1\,000 pas.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{fig/echantillonneurs.png}
+\caption{Même bruit de départ, trois échantillonneurs : DDIM 100 pas et DDIM 50 pas ($\eta=0$) produisent des carrés saturés, absents en DDPM 1\,000 pas.}
+\label{fig:echant}
+\end{figure}
+
+\section{DDPM conditionnel}
+Le DDPM conditionnel reprend exactement la configuration du modèle inconditionnel ; seule l'information de classe change. Le test de contrôle confirme que la sortie dépend bien de la classe (écart moyen de 0,198 entre deux classes) et que 9,93\,\% des étiquettes sont masquées (attendu : 10\,\%). L'entraînement complet dure 8,3\,h, pour une perte finale de 0,0481 (figure~\ref{fig:courbesB}). La figure~\ref{fig:apercuB} montre un aperçu par classe à la fin de l'entraînement.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{fig/courbes_B.png}
+\caption{DDPM conditionnel : perte, norme du gradient (sous le seuil de clipping) et perte par tranche de $t$ avec la vraie classe et avec la classe nulle.}
+\label{fig:courbesB}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.55\textwidth]{fig/apercu_B_50k.png}
+\caption{Aperçu du DDPM conditionnel à 50\,000 itérations ($w=0$) : une ligne par classe, de ADI (haut) à TUM (bas).}
+\label{fig:apercuB}
+\end{figure}
+
+\section{Classifieurs}
+Un test de capacité valide le réseau : il apprend 256 images par cœur (exactitude d'entraînement de 100\,\%, perte 0,0002). Une époque complète dure 17\,s sur T4. Le tableau~\ref{tab:graines} donne le détail par graine pour A et B.
+
+\begin{table}[H]
+\centering
+\caption{Classifieurs A et B : détail par graine sur la validation}
+\label{tab:graines}
+\small\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lccccccc}
+\toprule
+Run & F1 macro & Exact. & Époque & Durée (min) & Rap. MUC & Rap. NORM & Rap. STR\\
+\midrule
+A, graine 0 & 0,904 & 0,913 & 18 & 6,3 & 0,874 & 0,793 & 0,508\\
+A, graine 1 & 0,862 & 0,877 & 5 & 2,8 & 0,845 & 0,659 & 0,390\\
+A, graine 2 & 0,920 & 0,926 & 9 & 3,8 & 0,892 & 0,827 & 0,632\\
+B, graine 0 & 0,949 & 0,952 & 18 & 6,4 & 0,888 & 0,950 & 0,745\\
+B, graine 1 & 0,951 & 0,954 & 30 & 8,3 & 0,938 & 0,925 & 0,700\\
+B, graine 2 & 0,958 & 0,959 & 28 & 8,3 & 0,951 & 0,917 & 0,751\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+La graine 1 de A s'est arrêtée dès l'époque 5, d'où la forte dispersion de A. La règle d'arrêt étant la même pour tous, ce run est conservé.
+
+Un classifieur de mesure distinct, \texttt{clf\_eval} (graine 200, 15 époques en 339\,s), atteint un F1 macro de validation de 0,9545. Il reconnaît 95,1\,\% des vraies MUC, 93,2\,\% des NORM et 89,2\,\% des STR de validation : c'est le plafond de référence pour la fidélité des images générées.
+
+% ============================================================ 6
+\chapter{Métriques d'évaluation}
+
+\section{Qualité du générateur}
+\subsection{DDPM inconditionnel}
+\begin{table}[H]
+\centering
+\caption{Statistiques de pixels : réel contre DDPM inconditionnel}
+\small
+\begin{tabular}{lccc}
+\toprule
+Mesure & Réel (train réduit) & DDIM $\eta=0$ & DDIM $\eta=1$ (retenu)\\
+\midrule
+Moyenne R / V / B & 0,733 / 0,527 / 0,700 & 0,718 / 0,529 / 0,694 & 0,738 / 0,534 / 0,705\\
+Écart-type R / V / B & 0,131 / 0,186 / 0,132 & 0,191 / 0,234 / 0,186 & 0,129 / 0,185 / 0,130\\
+\% pixels saturés & 0,014 & 1,19 & 0,004\\
+Diversité ($L_2$ moy.) & 9,65 & 12,21 & 9,45\\
+\bottomrule
+\end{tabular}
+\end{table}
+Avec l'échantillonneur retenu, couleurs et diversité sont presque identiques au réel. La texture est à 0,87 et les hautes fréquences à 0,77 du réel : les images sont un peu plus lisses. Seuls 0,2\,\% des échantillons sont plus proches du train que 99\,\% des images de validation.
+
+\subsection{DDPM conditionnel : réel contre synthétique (avant guidage)}
+L'écart de couleur moyen par classe va de 0,000 à 0,008 et la diversité de 0,90 à 0,98 de celle du réel. Les hautes fréquences vont de 0,55 (BACK) à 0,87 du réel. Chaque ligne de la figure~\ref{fig:reelsynth} ressemble à sa classe réelle, y compris pour les classes rares ; on note quelques ratés (un DEB violet vif, un STR presque blanc).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.8\textwidth]{fig/reel_vs_synth.png}
+\caption{Réel (gauche) contre synthétique du DDPM conditionnel à $w=0$ (droite), 10 images par classe.}
+\label{fig:reelsynth}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{fig/histos_rares.png}
+\caption{Distribution des intensités par canal, réel contre synthétique, pour les trois classes rares.}
+\label{fig:histos}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.8\textwidth]{fig/ppv_rares.png}
+\caption{Classes rares : les 8 images synthétiques les plus proches d'une image d'entraînement, au-dessus de leur plus proche voisin réel. Les textures se ressemblent, mais aucune paire n'est une copie.}
+\label{fig:ppv}
+\end{figure}
+
+Entre 2 et 2,5\,\% des images rares sont plus proches du train que le 1\textsuperscript{er} centile de la validation, contre environ 1\,\% attendu, probablement à cause du lissage. Le filtre est chargé de rejeter ces images.
+
+\section{Effet du guidage (avant / après)}
+Nous avons généré 300 images par classe rare et par valeur de $w$, à partir du même bruit de départ. La fidélité est mesurée par \texttt{clf\_eval}.
+
+\begin{table}[H]
+\centering
+\caption{Effet du guidage sur les classes rares. Fid. : \% reconnues ; Réf. : vraies images de validation ; Div. : ratio de diversité au réel ; QC : \% sous le 1\textsuperscript{er} centile de validation (quasi-copies)}
+\label{tab:cfg}
+\begin{tabular}{llcccccl}
+\toprule
+Classe & $w$ & Fid. & Réf. & Div. & Écart couleur & QC & Confondue surtout avec\\
+\midrule
+\multirow{3}{*}{MUC} & 0 & 90,0 & \multirow{3}{*}{95,1} & 0,94 & 0,005 & 3,0 & ADI (3,7\,\%)\\
+ & \textbf{2} & \textbf{100,0} & & 0,82 & 0,012 & 0,0 & ---\\
+ & 4 & 99,7 & & 0,87 & 0,010 & 0,0 & NORM (0,3\,\%)\\
+\midrule
+\multirow{3}{*}{NORM} & 0 & 82,3 & \multirow{3}{*}{93,2} & 0,99 & 0,001 & 5,0 & MUC (9,0\,\%)\\
+ & \textbf{2} & \textbf{99,0} & & 1,12 & 0,003 & 0,0 & MUC (1,0\,\%)\\
+ & 4 & 97,0 & & 1,20 & 0,016 & 0,0 & MUC (3,0\,\%)\\
+\midrule
+\multirow{3}{*}{STR} & 0 & 59,0 & \multirow{3}{*}{89,2} & 0,96 & 0,003 & 4,0 & MUS (18,7\,\%)\\
+ & \textbf{2} & \textbf{99,7} & & 0,79 & 0,021 & 0,0 & MUC (0,3\,\%)\\
+ & 4 & 100,0 & & 0,78 & 0,033 & 0,0 & ---\\
+\midrule
+\textbf{Moyenne} & 0 & 77,1 & 92,5 & & & & \\
+ & 2 & 99,6 & 92,5 & 0,91 & & & \\
+ & 4 & 98,9 & 92,5 & & & & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Règle de choix de $w$, fixée avant les résultats :} garder la meilleure fidélité parmi les $w$ qui conservent une diversité moyenne $\geq0{,}85$ du réel, au plus 5\,\% de quasi-copies et au plus 0,5\,\% de pixels saturés. Les trois valeurs sont admissibles ; la règle retient \textbf{$w=2$} (diversité moyenne 0,91, 0,003\,\% de pixels saturés, 0\,\% de quasi-copies contre 4\,\% à $w=0$). $w=4$ n'apporte rien de plus (98,9\,\%) et dérive davantage en couleur (0,020 contre 0,012).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.75\textwidth]{fig/grille_w.png}
+\caption{Comparaison avant / après guidage : chaque colonne part du même bruit, généré avec $w=0$, 2 et 4. Le guidage rend les STR reconnaissables, mais les NORM deviennent presque toutes la même glande ronde.}
+\label{fig:grillew}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.6\textwidth]{fig/compromis_w.png}
+\caption{Compromis fidélité / diversité selon $w$ pour chaque classe rare.}
+\label{fig:compromis}
+\end{figure}
+
+\section{Filtre de qualité}
+Sur 15\,000 images rares générées avec $w=2$, le filtre en rejette 61, soit 0,4\,\%. Les 13 rejets pour quasi-copie se révèlent, à l'examen visuel, être de fausses alertes de la distance en pixels et non de vraies recopies. Le lot accepté couvre les besoins de l'expérience (4\,000 MUC, 3\,940 NORM et 4\,700 STR pour le ratio 10).
+
+\section{Classification sur la validation}
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{fig/f1_val_AB.png}
+\caption{Conditions A et B sur la validation : F1 macro et rappel des classes rares (moyenne $\pm$ écart-type sur 3 graines).}
+\label{fig:valAB}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{fig/confusions_AB.png}
+\caption{Matrices de confusion normalisées sur la validation, graine 0 : A (gauche) et B (droite).}
+\label{fig:confusions}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\caption{Validation officielle : moyenne $\pm$ écart-type sur 3 graines}
+\label{tab:val}
+\begin{tabular}{lccccc}
+\toprule
+Condition & F1 macro & Rappel MUC & Rappel NORM & Rappel STR & F1 STR\\
+\midrule
+A & 0,895 $\pm$ 0,030 & 0,870 & 0,759 & 0,510 & 0,659\\
+B & 0,953 $\pm$ 0,004 & 0,926 & 0,930 & 0,732 & 0,838\\
+C ($r=10$) & 0,931 $\pm$ 0,004 & 0,869 & 0,857 & 0,708 & ---\\
+CB ($r=1$) & 0,951 $\pm$ 0,012 & 0,912 & 0,903 & 0,767 & ---\\
+CB ($r=3$) & \textbf{0,957 $\pm$ 0,008} & \textbf{0,953} & 0,897 & \textbf{0,798} & ---\\
+CB ($r=10$) & 0,948 $\pm$ 0,017 & 0,927 & 0,895 & 0,773 & ---\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Classification sur le test officiel}
+Le test a été ouvert une seule fois, sur les 7\,180 images du centre externe, avec les modèles gelés.
+
+\begin{table}[H]
+\centering
+\caption{Test officiel : F1 macro (moyenne $\pm$ écart-type) et rappel des classes rares (moyenne), 3 graines}
+\label{tab:test}
+\begin{tabular}{lcccc}
+\toprule
+Condition & F1 macro & Rappel MUC & Rappel NORM & Rappel STR\\
+\midrule
+A & 0,768 $\pm$ 0,016 & 0,775 & 0,628 & 0,250\\
+B & 0,834 $\pm$ 0,014 & 0,808 & 0,759 & 0,291\\
+C ($r=10$) & 0,793 $\pm$ 0,007 & 0,792 & 0,733 & 0,292\\
+CB ($r=1$) & 0,844 $\pm$ 0,011 & 0,769 & 0,794 & 0,376\\
+\textbf{CB ($r=3$)} & \textbf{0,857 $\pm$ 0,016} & \textbf{0,881} & \textbf{0,838} & 0,329\\
+CB ($r=10$) & 0,833 $\pm$ 0,025 & 0,824 & 0,782 & \textbf{0,377}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{fig/f1_val_test.pdf}
+\caption{F1 macro sur la validation (rond creux) et sur le test officiel (rond plein, moyenne $\pm$ écart-type). CB $r=3$ obtient le meilleur score sur le test.}
+\label{fig:f1test}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{fig/rappel_test.pdf}
+\caption{Rappel des trois classes rares sur le test officiel, par condition.}
+\label{fig:rappeltest}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{fig/chute_domaine.pdf}
+\caption{Perte de F1 macro entre la validation et le test externe, par condition : de 0,100 (CB $r=3$) à 0,138 (C $r=10$).}
+\label{fig:chute}
+\end{figure}
+
+Sur le test, STR est surtout confondu avec DEB, MUS et TUM.
+
+% ============================================================ 7
+\chapter{Discussion et interprétation des résultats}
+
+Les images synthétiques sont utiles quand elles complètent l'augmentation classique, pas quand elles la remplacent. Leur gain sur le test reste une tendance, et le changement de centre pèse bien plus lourd que l'apport du générateur.
+
+\section{Justification du choix des modèles}
+\begin{itemize}
+\item \textbf{DDPM plutôt que GAN.} Entraînement stable (perte quadratique simple, pas de jeu adversarial) et bonne couverture des modes, utile pour ne pas produire toujours la même image. C'est aussi une exigence du sujet.
+\item \textbf{U-Net de taille moyenne, entraîné de zéro.} Assez de capacité pour 9 tissus à $28\times28$, entraînable en 8\,h sur un T4. Aucun poids préentraîné : le générateur n'a vu que le train réduit, ce qui évite toute fuite.
+\item \textbf{Calendrier cosinus.} À 28 pixels, le calendrier linéaire détruit l'image trop tôt (32,7\,\% des pas sont du bruit quasi pur, contre 6,5\,\%).
+\item \textbf{Un seul modèle conditionnel avec étiquette masquée à 10\,\%.} Méthode standard du CFG : $w=0$, 2 et 4 avec un seul entraînement, soit 8\,h de GPU économisées par rapport à deux modèles.
+\item \textbf{DDIM $\eta=1$.} Corrige la saturation du DDIM déterministe tout en restant 10 fois plus rapide que le DDPM 1\,000 pas.
+\item \textbf{CFG plutôt que pondération des classes rares.} Sans guidage, 41\,\% des STR générés n'étaient pas reconnus comme STR ; le guidage corrige ce défaut sans réentraîner.
+\item \textbf{ResNet-18 adapté au 28 pixels.} Conserve des cartes $28\times28$ au premier étage ; le même modèle et les mêmes hyperparamètres servent à toutes les conditions, ce qui rend la comparaison contrôlée.
+\end{itemize}
+
+\section{Analyse des performances}
+\begin{enumerate}
+\item \textbf{Le déséquilibre créé est bien mesurable.} En A, les trois classes rares ont les plus faibles rappels, surtout STR (0,51 en validation, 0,25 sur le test).
+\item \textbf{L'augmentation classique est une référence forte.} B gagne +0,058 de F1 sur A en validation et +0,066 sur le test, avec un écart-type 7 fois plus faible en validation.
+\item \textbf{Le synthétique seul (C) aide, sans suffire.} C $r=10$ bat A (+0,025 sur le test, positif pour les 3 graines) mais reste sous B ($-0{,}041$). Ajouter 12\,640 images bien reconnues vaut moins que les variations géométriques et de couleur de B.
+\item \textbf{L'augmentation était le facteur manquant de C.} CB $-$ C est positif presque partout : +0,040 de F1 en validation au ratio 1, +0,047 au ratio 3.
+\item \textbf{Synthétique + augmentation (CB) donne le meilleur résultat.} CB $r=3$ atteint 0,857 sur le test ($+0{,}023\pm0{,}019$ sur B, positif pour les 3 graines), avec environ +0,07 de rappel sur MUC et NORM. En validation, le gain n'est que de +0,004 : avec 3 graines, il s'agit d'une tendance favorable, pas d'un gain significatif.
+\item \textbf{Le ratio intermédiaire est le meilleur.} $r=3$ bat $r=1$ et $r=10$. À $r=10$, les images synthétiques sont 10 fois plus nombreuses que les réelles pour les classes rares, et leur caractère trop typique pèse davantage.
+\item \textbf{STR et NORM réagissent différemment.} En validation, CB améliore le rappel STR pour chaque graine et chaque ratio (+0,035 à +0,066 sur B), mais baisse celui de NORM d'environ $-0{,}03$, cohérent avec les glandes NORM stéréotypées vues à $w=2$ (figure~\ref{fig:grillew}).
+\end{enumerate}
+
+\section{Comparaison avec le benchmark MedMNIST v2}
+L'article MedMNIST v2 \cite{yang2023} donne des résultats de référence sur le même test officiel de PathMNIST (tableau~\ref{tab:medmnist}).
+
+\begin{table}[H]
+\centering
+\caption{Référence MedMNIST v2 sur le test de PathMNIST, comparée à MedSynth}
+\label{tab:medmnist}
+\small
+\begin{tabular}{llccc}
+\toprule
+Source & Modèle & Train & AUC & Exactitude / F1 macro\\
+\midrule
+MedMNIST v2 & ResNet-18 ($28$) & complet (89\,996) & 0,983 & exactitude 0,907\\
+MedMNIST v2 & ResNet-50 ($28$) & complet (89\,996) & 0,990 & exactitude 0,911\\
+MedMNIST v2 & ResNet-18 ($224$) & complet (89\,996) & 0,989 & exactitude 0,909\\
+\midrule
+MedSynth & ResNet-18, condition A & réduit (65\,967) & --- & F1 macro 0,768\\
+MedSynth & ResNet-18, condition CB $r=3$ & réduit + synthétique & --- & F1 macro 0,857\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+La comparaison n'est pas directe. Le benchmark entraîne sur toutes les images du train et mesure l'exactitude, alors que MedSynth entraîne sur un train où trois classes sont réduites à 5\,\% et mesure le F1 macro, qui pèse autant une classe rare qu'une classe fréquente. Les chiffres de MedMNIST v2 donnent donc un niveau de référence avec toutes les données, pas un objectif que MedSynth devrait atteindre.
+
+\section{Limites}
+\begin{itemize}
+\item \textbf{Changement de centre.} Toutes les conditions perdent 0,10 à 0,14 de F1 entre validation et test, et le rappel STR tombe de 0,51--0,80 à 0,25--0,38. Le DDPM reproduit la coloration du centre d'entraînement et ne corrige pas ce décalage.
+\item \textbf{Images trop typiques.} À $w=2$, la fidélité (99,6\,\%) dépasse celle des vraies images (92,5\,\%), et la diversité de STR tombe à 0,79, sous le seuil de 0,85 (acceptée parce que la règle porte sur la moyenne des classes).
+\item \textbf{Mesures en espace pixel.} La distance $L_2$ détecte mal les vraies recopies et produit de fausses alertes (13 au filtre). La diversité de NORM à 1,12 reflète un contraste plus fort, pas plus de variété. Le filtre n'est pas une preuve d'absence de mémorisation.
+\item \textbf{Filtre peu sélectif.} Il ne rejette que 0,4\,\% des images : à $w=2$, presque toutes passent le seuil de confiance.
+\item \textbf{Protocole.} Seulement 3 graines ; la condition CB a été ajoutée après la validation de A, B et C (mais avant le test).
+\item \textbf{Résolution $28\times28$.} La forme fine des noyaux est perdue ; les images générées sont aussi un peu plus lisses que le réel.
+\item \textbf{Usage.} Les images générées sont expérimentales et ne constituent pas des données diagnostiques validées.
+\end{itemize}
+
+\section{Pistes d'amélioration}
+\begin{itemize}
+\item Augmentation ou normalisation de coloration (H\&E) pour attaquer directement le changement de centre.
+\item Guidage plus faible ($w=1$) ou variable au cours de l'échantillonnage, pour des images moins stéréotypées.
+\item Distances dans un espace de caractéristiques (embeddings d'un réseau) et FID par classe, à la place des mesures en pixels.
+\item 5 à 10 graines pour conclure sur l'écart entre CB $r=3$ et B.
+\item Génération à plus haute résolution ($64\times64$) si une source adaptée et le budget de calcul le permettent.
+\end{itemize}
+
+% ============================================================ 8
+\chapter{Conclusion}
+
+Un DDPM conditionnel guidé ($w=2$), entraîné sur seulement 394 à 470 images par classe rare, produit des patches fidèles à leur classe (99,6\,\% reconnus) sans recopie détectée. Utilisées seules, ces images font moins bien que l'augmentation classique ; combinées à elle au ratio 3, elles donnent le meilleur F1 macro sur le test externe (0,857 contre 0,834), une tendance favorable à confirmer avec plus de graines. La vraie limite est le changement de centre clinique, que la génération ne corrige pas.
+
+Au-delà du score, le projet montre l'intérêt d'un protocole strict : train réduit identique pour tous, réglages sur la validation seulement, règles de choix fixées avant les résultats et test ouvert une seule fois.
+
+% ------------------------------------------------------------ Bibliographie
+\begin{thebibliography}{15}
+\bibitem{ho2020} J.~Ho, A.~Jain, P.~Abbeel, « Denoising diffusion probabilistic models », \textit{NeurIPS}, 2020.
+\bibitem{nichol2021} A.~Nichol, P.~Dhariwal, « Improved denoising diffusion probabilistic models », \textit{ICML}, 2021.
+\bibitem{song2021} J.~Song, C.~Meng, S.~Ermon, « Denoising diffusion implicit models », \textit{ICLR}, 2021.
+\bibitem{dhariwal2021} P.~Dhariwal, A.~Nichol, « Diffusion models beat GANs on image synthesis », \textit{NeurIPS}, 2021.
+\bibitem{ho2022} J.~Ho, T.~Salimans, « Classifier-free diffusion guidance », \textit{NeurIPS Workshop on Deep Generative Models}, 2021.
+\bibitem{ronneberger2015} O.~Ronneberger, P.~Fischer, T.~Brox, « U-Net: Convolutional networks for biomedical image segmentation », \textit{MICCAI}, 2015.
+\bibitem{he2016} K.~He, X.~Zhang, S.~Ren, J.~Sun, « Deep residual learning for image recognition », \textit{CVPR}, 2016.
+\bibitem{kather2019} J.~N.~Kather \textit{et al.}, « Predicting survival from colorectal cancer histology slides using deep learning », \textit{PLOS Medicine}, 2019.
+\bibitem{yang2023} J.~Yang \textit{et al.}, « MedMNIST v2: A large-scale lightweight benchmark for 2D and 3D biomedical image classification », \textit{Scientific Data}, 2023.
+\bibitem{fridadar2018} M.~Frid-Adar \textit{et al.}, « GAN-based synthetic medical image augmentation for increased CNN performance in liver lesion classification », \textit{Neurocomputing}, 2018.
+\bibitem{kazerouni2023} A.~Kazerouni \textit{et al.}, « Diffusion models in medical imaging: A comprehensive survey », \textit{Medical Image Analysis}, 2023.
+\bibitem{azizi2023} S.~Azizi \textit{et al.}, « Synthetic data from diffusion models improves ImageNet classification », \textit{TMLR}, 2023.
+\bibitem{carlini2023} N.~Carlini \textit{et al.}, « Extracting training data from diffusion models », \textit{USENIX Security}, 2023.
+\bibitem{somepalli2023} G.~Somepalli \textit{et al.}, « Diffusion art or digital forgery? Investigating data replication in diffusion models », \textit{CVPR}, 2023.
+\bibitem{tellez2019} D.~Tellez \textit{et al.}, « Quantifying the effects of data augmentation and stain color normalization in convolutional neural networks for computational pathology », \textit{Medical Image Analysis}, 2019.
+\end{thebibliography}
+
+\end{document}

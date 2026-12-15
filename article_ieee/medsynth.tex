@@ -1,0 +1,309 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{siunitx}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit}
+\usepackage{cite}
+\usepackage[hidelinks]{hyperref}
+\sisetup{group-separator={,},group-minimum-digits=4}
+
+\begin{document}
+
+\title{MedSynth: Class-Conditional Diffusion with Classifier-Free Guidance for Rare-Class Augmentation in Colorectal Histopathology}
+
+\author{
+\IEEEauthorblockN{Yassine Nait Ider\IEEEauthorrefmark{1}, Souhaib Madhour\IEEEauthorrefmark{1}, Siham Essaji\IEEEauthorrefmark{1}}
+\IEEEauthorblockA{\IEEEauthorrefmark{1}Generative Visual AI course, 5th-year engineering program, EMSI}
+}
+
+\maketitle
+
+\begin{abstract}
+Class imbalance makes deep classifiers neglect under-represented tissue types. We study whether synthetic images from a class-conditional denoising diffusion probabilistic model (DDPM), filtered for quality, improve the recognition of rare classes in PathMNIST. Three classes (mucus, normal mucosa, stroma) are reduced to 5\% of their images, leaving a controlled training set of \num{65967} images at $28\times28$ pixels. A 27\,M-parameter U-Net is trained from scratch with 10\% label dropout and sampled with classifier-free guidance (CFG). A guidance weight $w=2$ raises the class fidelity of generated rare-class images from 77.1\% to 99.6\%, with no detected near-copies of training images. An identical ResNet-18 is trained under four conditions over three seeds. On the official external test set, synthetic images alone beat real data alone (macro-F1 0.793 vs.\ 0.768) but remain below classic augmentation (0.834). Combining classic augmentation with filtered synthetic images at ratio 3 gives the best macro-F1, $0.857\pm0.016$, a gain of $+0.023\pm0.019$ that is positive for every seed but not statistically significant. A macro-F1 drop of 0.10--0.14 from validation to the external test set shows that the shift between clinical centres, rather than class scarcity, is the dominant limitation.
+\end{abstract}
+
+\begin{IEEEkeywords}
+diffusion models, classifier-free guidance, data augmentation, class imbalance, histopathology, PathMNIST
+\end{IEEEkeywords}
+
+\section{Introduction}
+Deep classifiers trained on imbalanced data favour frequent classes, because errors on rare classes weigh little in the average loss. In histopathology, rare tissue types can matter clinically, and annotating more slides is slow and costly. Generative models offer a way to synthesise additional examples of a rare class, but two questions remain open: do synthetic images actually help a downstream classifier, and does the generator simply memorise its training images?
+
+We address the following research question: \emph{do images produced by a class-conditional DDPM, then filtered, improve the macro-F1 and the per-class recall of artificially rare PathMNIST classes, without copying the training set?} Our contributions are:
+\begin{enumerate}
+\item a controlled imbalance protocol on PathMNIST, with three classes kept at 5\% in a reproducible reduced training set;
+\item an unconditional DDPM baseline and a class-conditional DDPM trained from scratch at native $28\times28$ resolution, including a study of the DDIM sampler;
+\item a classifier-free guidance study ($w\in\{0,2,4\}$), with $w$ chosen by a rule fixed before seeing the results;
+\item an explicit quality filter combining the confidence of an auxiliary classifier and the distance to the nearest training image;
+\item a controlled comparison of four training conditions with an identical ResNet-18 over three seeds, evaluated once on the official external test set.
+\end{enumerate}
+
+\section{Related Work}
+\textbf{Diffusion models.} Ho \emph{et al.}~\cite{ho2020} introduced DDPMs: a fixed Gaussian forward process and a network trained to predict the added noise with a mean-squared-error loss. Nichol and Dhariwal~\cite{nichol2021} proposed a cosine noise schedule better suited to small images, and Song \emph{et al.}~\cite{song2021} introduced DDIM sampling, which reduces generation from \num{1000} to about 100 steps. The denoiser is usually a U-Net~\cite{ronneberger2015}.
+
+\textbf{Conditioning and guidance.} Dhariwal and Nichol~\cite{dhariwal2021} steer sampling with the gradient of an external classifier. Ho and Salimans~\cite{ho2022} remove that classifier: one network is trained with randomly dropped labels, and conditional and unconditional predictions are mixed at sampling time, trading diversity for class fidelity through a single scalar $w$.
+
+\textbf{Generative augmentation in medical imaging.} Frid-Adar \emph{et al.}~\cite{fridadar2018} showed that GAN-generated liver lesions improve CNN classification. Kazerouni \emph{et al.}~\cite{kazerouni2023} survey diffusion models in medical imaging. On natural images, Azizi \emph{et al.}~\cite{azizi2023} found that diffusion-generated data improves ImageNet classification, yet is less useful than the same amount of real data.
+
+\textbf{Memorisation.} Carlini \emph{et al.}~\cite{carlini2023} and Somepalli \emph{et al.}~\cite{somepalli2023} showed that diffusion models can reproduce training images, which motivates our nearest-neighbour checks.
+
+\textbf{Classic remedies.} Re-sampling, loss re-weighting and classic augmentation (rotations, flips, colour jitter~\cite{tellez2019}) are the usual baselines. We compare classic and generative augmentation directly, with the same classifier~\cite{he2016} and hyper-parameters. Data come from NCT-CRC-HE-100K~\cite{kather2019} in its MedMNIST version~\cite{yang2023}.
+
+\section{Proposed Method}
+The selected model is a class-conditional DDPM sampled with CFG ($w=2$), followed by a quality filter; accepted images are added to the real data used to train a compact ResNet-18 (Fig.~\ref{fig:pipeline}).
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[
+  node distance=6mm and 7mm,
+  box/.style={draw, rounded corners=2pt, align=center, minimum width=33mm, minimum height=11mm, font=\footnotesize},
+  key/.style={box, draw=blue!60!black, fill=blue!8, line width=0.9pt},
+  arr/.style={-{Stealth[length=2mm]}, thick, gray!70!black}]
+\node[box] (train) {\textbf{Reduced train set}\\\num{65967} images, $28\times28$\\MUC, NORM, STR at 5\%};
+\node[box, right=of train] (ddpm) {\textbf{Conditional DDPM}\\U-Net, 27.2\,M params\\+ class embedding};
+\node[box, right=of ddpm] (cfg) {\textbf{CFG sampling}\\DDIM, 100 steps, $\eta=1$\\guidance $w=2$};
+\node[key, right=of cfg] (filt) {\textbf{Quality filter}\\confidence $\geq$ threshold\\NN distance $>$ threshold};
+\node[box, below=10mm of filt] (batch) {\textbf{Synthetic batch}\\$r\times$ real count\\$r\in\{1,3,10\}$};
+\node[box, left=of batch] (clf) {\textbf{ResNet-18 (28 px)}\\conditions A, B, C, CB\\3 seeds each};
+\node[box, left=of clf] (val) {\textbf{Validation}\\\num{10004} images\\epoch, thresholds, $w$};
+\node[box, left=of val] (test) {\textbf{Official test}\\\num{7180} images\\opened once};
+\draw[arr] (train) -- (ddpm); \draw[arr] (ddpm) -- (cfg); \draw[arr] (cfg) -- (filt);
+\draw[arr] (filt) -- (batch); \draw[arr] (batch) -- (clf); \draw[arr] (clf) -- (val); \draw[arr] (val) -- (test);
+\draw[arr] (train.south) |- ++(0,-4.5mm) -| node[pos=0.25, above, font=\scriptsize]{real images} (clf.north);
+\end{tikzpicture}
+\caption{MedSynth pipeline. The top row generates and filters rare-class images; the bottom row trains and evaluates the classifiers. The reduced training set feeds both the generator and the classifiers; the test set is used only once, at the end.}
+\label{fig:pipeline}
+\end{figure*}
+
+\subsection{Inputs and Outputs}
+The denoiser $\epsilon_\theta$ takes a noisy image $x_t\in[-1,1]^{3\times28\times28}$, the timestep $t$ and a class label $y\in\{0,\dots,8\}\cup\{\varnothing\}$, and returns the predicted noise with the same shape. The classifier takes a $3\times28\times28$ image and returns nine logits.
+
+\subsection{Denoising U-Net}
+We use the \texttt{UNet2DModel} architecture of the \texttt{diffusers} library, trained from scratch (27.16\,M parameters, Table~\ref{tab:unet}). The timestep is encoded with sinusoidal features; the class passes through a $10\times512$ embedding table (\num{5120} extra parameters, index 9 being the null class). Both vectors are summed and injected into every residual block.
+
+\begin{table}[t]
+\centering
+\caption{Denoising U-Net blocks}
+\label{tab:unet}
+\begin{tabular}{lccc}
+\toprule
+Block & Channels & Resolution & Attention\\
+\midrule
+Down 0 & 128 & $28\times28$ & no\\
+Down 1 & 256 & $14\times14$ & yes\\
+Down 2 & 256 & $7\times7$ & yes\\
+Middle & 256 & $7\times7$ & yes\\
+Up (mirrored, skips) & 256/256/128 & $7\to28$ & yes/yes/no\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Training and Sampling}
+Images are noised with a cosine schedule over $T=1000$ steps. The network minimises $\mathbb{E}\,\lVert\epsilon-\epsilon_\theta(x_t,t,y)\rVert^2$; the label is replaced by $\varnothing$ with probability 0.1, so one network is both conditional and unconditional. Sampling uses DDIM with 100 steps and $\eta=1$, with the guided prediction
+\begin{equation}
+\hat\epsilon=(1+w)\,\epsilon_\theta(x_t,t,y)-w\,\epsilon_\theta(x_t,t,\varnothing).
+\end{equation}
+With $w=0$ this reduces to plain conditional sampling; larger $w$ increases class fidelity at the cost of diversity.
+
+\subsection{Quality Filter}
+A generated image of class $c$ is rejected if (i) the confidence of an auxiliary classifier for $c$ is below the 10th percentile of real validation images of class $c$, or (ii) its $L_2$ distance to the nearest image of the reduced training set is below the 1st percentile of the same distance for real validation images. Thresholds are set per class on validation only. The auxiliary classifier is distinct from the one that measures fidelity.
+
+\subsection{Classifier}
+A ResNet-18~\cite{he2016} adapted to 28 pixels (first convolution $3\times3$ with stride 1, no max-pooling, 11.17\,M parameters, no pre-training) is trained identically in every condition.
+
+\section{Experimental Setup}
+\subsection{Dataset}
+PathMNIST (MedMNIST v3) is the $28\times28$ version of NCT-CRC-HE-100K: H\&E-stained colorectal patches in nine tissue classes, stored as RGB \texttt{uint8} arrays of shape $(N,28,28,3)$ and kept at native resolution. We use the official file, verified by MD5, and the official splits: \num{89996} training, \num{10004} validation and \num{7180} test images. The test set comes from a different clinical centre with different staining; no image is shared between splits.
+
+\subsection{Reduced Training Set}
+PathMNIST is only mildly imbalanced, so we keep 5\% of three classes: MUC (mucus), NORM (normal mucosa) and STR (cancer-associated stroma). The reduced set has \num{65967} images (Table~\ref{tab:data}); its index file is fingerprinted and identical for all team members. Removed images are never used.
+
+\begin{table}[t]
+\centering
+\caption{Images per class in the official and reduced training sets}
+\label{tab:data}
+\begin{tabular}{lrrr}
+\toprule
+Class & Official train & Reduced train & Validation\\
+\midrule
+ADI (adipose) & \num{9366} & \num{9366} & \num{1041}\\
+BACK (background) & \num{9509} & \num{9509} & \num{1057}\\
+DEB (debris) & \num{10360} & \num{10360} & \num{1152}\\
+LYM (lymphocytes) & \num{10401} & \num{10401} & \num{1156}\\
+\textbf{MUC (mucus)} & \num{8006} & \textbf{400} & 890\\
+MUS (smooth muscle) & \num{12182} & \num{12182} & \num{1354}\\
+\textbf{NORM (normal mucosa)} & \num{7886} & \textbf{394} & 877\\
+\textbf{STR (stroma)} & \num{9401} & \textbf{470} & \num{1045}\\
+TUM (tumour epithelium) & \num{12885} & \num{12885} & \num{1432}\\
+\midrule
+Total & \num{89996} & \num{65967} & \num{10004}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Pre-processing}
+For the DDPM, pixels are scaled to $[-1,1]$ and dihedral augmentation (90\textdegree{} rotations, flips) is applied. Classifiers receive the same input in every condition; conditions B and CB add rotations, flips and $\pm10\%$ brightness, contrast and saturation jitter sampled per image.
+
+\subsection{Training Conditions and Protocol}
+We compare four conditions with identical architecture and hyper-parameters: \textbf{A}, reduced real set; \textbf{B}, A + classic augmentation; \textbf{C}, A + filtered synthetic images; \textbf{CB}, A + classic augmentation + filtered synthetic images. A ratio $r$ adds $r$ times the real count of each rare class ($r=3$ gives \num{1600} MUC, \num{1576} NORM and \num{1880} STR images; $r=10$ adds \num{12640} images). Condition CB was added after the validation results of A, B and C were known, but \emph{before} the test set was opened. Validation selects the sampler, $w$, the filter thresholds and the best epoch (macro-F1, patience 5). The test set is opened once on frozen models. All runs use one Tesla T4 GPU with fixed seeds.
+
+\section{Training Details}
+Table~\ref{tab:train} lists the training parameters. Both DDPMs converge to a loss of 0.048 in \num{50000} iterations (about 97 epochs, 8\,h each); the per-timestep loss is the same on training and validation data, indicating no global memorisation (Fig.~\ref{fig:curves}).
+
+\begin{table}[t]
+\centering
+\caption{Training parameters}
+\label{tab:train}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lll}
+\toprule
+ & Conditional DDPM & Classifiers\\
+\midrule
+Parameters & 27.16\,M & 11.17\,M\\
+Iterations / epochs & \num{50000} it.\ ($\approx$97 ep.) & $\leq$30 ep., patience 5\\
+Batch size & 128 & 256\\
+Optimiser & AdamW, lr $2\times10^{-4}$ & AdamW, lr $10^{-3}$\\
+Schedule & 1k-step warm-up & cosine lr\\
+Regularisation & dropout 0.1, clip 1.0 & weight decay $10^{-4}$\\
+ & EMA 0.999, fp16 & augmentation (B, CB)\\
+Conditioning & 10\% label dropout & ---\\
+Loss & noise MSE & cross-entropy\\
+Final loss & 0.0481 & ---\\
+Wall-clock time & 8.3\,h & 3--8 min / run\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{courbes_ddpm_B.png}
+\caption{Conditional DDPM training: loss, gradient norm, and per-timestep EMA loss on the reduced training set and validation.}
+\label{fig:curves}
+\end{figure}
+
+\textbf{Sampler choice.} Deterministic DDIM ($\eta=0$) produced over-contrasted images with 1.19\% saturated pixels against 0.014\% in real data, because the last step of the cosine schedule ($\bar\alpha\approx2.4\times10^{-9}$) amplifies the error on $x_0$. With $\eta=1$ and clipping, saturation falls to 0.0008\% at 0.15\,s per image, ten times faster than \num{1000}-step DDPM sampling.
+
+\textbf{Classifiers.} Best validation epochs were 18, 5 and 9 for A and 18, 30 and 28 for B. A separate fidelity classifier (seed 200, 15 epochs, 339\,s) reaches 0.9545 validation macro-F1 and recognises 95.1\%, 93.2\% and 89.2\% of real MUC, NORM and STR images, which serves as a fidelity ceiling.
+
+\section{Results}
+\subsection{Classification}
+Fig.~\ref{fig:f1} and Table~\ref{tab:recall} summarise the classification results. CB at $r=3$ obtains the best test macro-F1 ($0.857\pm0.016$), $+0.023\pm0.019$ above B and positive for all three seeds, but only $+0.004$ on validation.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{f1_val_test.pdf}
+\caption{Macro-F1 on validation (hollow) and on the external test set (filled, mean $\pm$ SD over three seeds). Every condition loses 0.10--0.14 from validation to test.}
+\label{fig:f1}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\caption{Rare-class recall (mean over three seeds)}
+\label{tab:recall}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lcccccc}
+\toprule
+ & \multicolumn{3}{c}{Validation} & \multicolumn{3}{c}{Test}\\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+Condition & MUC & NORM & STR & MUC & NORM & STR\\
+\midrule
+A & 0.870 & 0.759 & 0.510 & 0.775 & 0.628 & 0.250\\
+B & 0.926 & \textbf{0.930} & 0.732 & 0.808 & 0.759 & 0.291\\
+C ($r=10$) & 0.869 & 0.857 & 0.708 & 0.792 & 0.733 & 0.292\\
+CB ($r=1$) & 0.912 & 0.903 & 0.767 & 0.769 & 0.794 & 0.376\\
+CB ($r=3$) & \textbf{0.953} & 0.897 & \textbf{0.798} & \textbf{0.881} & \textbf{0.838} & 0.329\\
+CB ($r=10$) & 0.927 & 0.895 & 0.773 & 0.824 & 0.782 & \textbf{0.377}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Generation and Guidance}
+Table~\ref{tab:cfg} reports generation metrics on 300 images per rare class and per $w$, from the same starting noise. Guidance raises mean fidelity from 77.1\% ($w=0$) to 99.6\% ($w=2$), above real validation images (92.5\%). A rule fixed in advance keeps the highest fidelity among values of $w$ with mean diversity $\geq0.85$ of real, $\leq5\%$ near-copies and $\leq0.5\%$ saturated pixels; it selects $w=2$ (mean diversity 0.91). Fig.~\ref{fig:cfg} shows the same samples before and after guidance.
+
+\begin{table}[t]
+\centering
+\caption{Effect of guidance on rare classes. Fid.: \% recognised by the fidelity classifier; Div.: diversity ratio to real; NC: \% closer to train than the 1st percentile of real validation images}
+\label{tab:cfg}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lcccccl}
+\toprule
+Class & $w$ & Fid. & Real & Div. & NC & Main confusion\\
+\midrule
+\multirow{3}{*}{MUC} & 0 & 90.0 & \multirow{3}{*}{95.1} & 0.94 & 3.0 & ADI (3.7\%)\\
+ & 2 & 100.0 & & 0.82 & 0.0 & ---\\
+ & 4 & 99.7 & & 0.87 & 0.0 & NORM (0.3\%)\\
+\midrule
+\multirow{3}{*}{NORM} & 0 & 82.3 & \multirow{3}{*}{93.2} & 0.99 & 5.0 & MUC (9.0\%)\\
+ & 2 & 99.0 & & 1.12 & 0.0 & MUC (1.0\%)\\
+ & 4 & 97.0 & & 1.20 & 0.0 & MUC (3.0\%)\\
+\midrule
+\multirow{3}{*}{STR} & 0 & 59.0 & \multirow{3}{*}{89.2} & 0.96 & 4.0 & MUS (18.7\%)\\
+ & 2 & 99.7 & & 0.79 & 0.0 & MUC (0.3\%)\\
+ & 4 & 100.0 & & 0.78 & 0.0 & ---\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.92\columnwidth]{cfg_w0_w2_w4.png}
+\caption{Before and after guidance: each column starts from the same noise, sampled with $w=0$, 2 and 4. Guidance makes STR recognisable, but NORM samples become stereotyped glands.}
+\label{fig:cfg}
+\end{figure}
+
+\subsection{Generator Quality and Memorisation}
+For the unconditional DDPM with the selected sampler, mean RGB values (0.738/0.534/0.705 vs.\ 0.733/0.527/0.700 for real data), standard deviations (0.129/0.185/0.130 vs.\ 0.131/0.186/0.132) and diversity (9.45 vs.\ 9.65) closely match real data. For the conditional DDPM ($w=0$), the per-class colour gap ranges from 0.000 to 0.008 and diversity from 0.90 to 0.98 of real, but images are slightly smoother (high-frequency energy 0.55--0.87 of real). Fig.~\ref{fig:grid} compares real and synthetic samples. The filter rejected 61 of \num{15000} images generated with $w=2$ (0.4\%); the 13 near-copy rejections were, on inspection, false alarms of the pixel distance.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{reel_vs_synthetique.png}
+\caption{Real (left) vs.\ synthetic images from the conditional DDPM at $w=0$ (right), ten per class.}
+\label{fig:grid}
+\end{figure}
+
+\section{Discussion}
+\subsection{Model Choices}
+DDPMs train stably with a plain MSE loss and cover modes well, which matters to avoid repeated samples. A medium-size U-Net trained from scratch fits 9 tissues at $28\times28$ within 8\,h on a T4, and ensures the generator has only seen the reduced set. The cosine schedule avoids destroying the signal too early: with a linear schedule, 32.7\% of steps are almost pure noise, against 6.5\%. A single conditional model with label dropout yields all guidance weights from one run. CFG was preferred to loss re-weighting because 41\% of unguided STR samples were not recognised as STR. The 28-pixel ResNet-18 keeps $28\times28$ feature maps in its first stage instead of $7\times7$.
+
+\subsection{Analysis of Results}
+The induced imbalance is measurable: in A, rare classes have the lowest recall, especially STR (0.51 on validation, 0.25 on test). Classic augmentation is a strong baseline (+0.066 test macro-F1 over A). Synthetic data alone helps (+0.025 over A, positive for all seeds) but stays 0.041 below B: \num{12640} well-recognised images are worth less than the geometric and colour variation of B. Combined with augmentation, synthetic data gives the best result, with about +0.07 recall on MUC and NORM; with three seeds and a +0.004 validation gap, this is a favourable trend rather than a significant gain. The intermediate ratio $r=3$ works best, plausibly because at $r=10$ over-typical synthetic images dominate rare classes tenfold. On validation, CB improves STR recall for every seed and ratio (+0.035 to +0.066 over B) but lowers NORM recall by about 0.03, consistent with the stereotyped NORM glands of Fig.~\ref{fig:cfg}.
+
+\subsection{Comparison with the MedMNIST v2 Benchmark}
+Yang \emph{et al.}~\cite{yang2023} report, on the same official PathMNIST test set, a test accuracy of 0.907 (AUC 0.983) for ResNet-18 at $28\times28$ and 0.911 (AUC 0.990) for ResNet-50 at $28\times28$. Our best condition (CB $r=3$) reaches a test macro-F1 of 0.857. The two are not directly comparable: the benchmark trains on all \num{89996} training images and reports accuracy, whereas MedSynth trains on \num{65967} images with three classes cut to 5\,\% and reports macro-F1, which weighs each rare class as much as a frequent one. The benchmark therefore indicates a full-data reference level, not a baseline that MedSynth should match.
+
+\subsection{Limitations}
+\emph{Centre shift:} all conditions lose 0.10--0.14 macro-F1 on the external test set, and STR recall drops to 0.25--0.38 (confusions with DEB, MUS and TUM); the DDPM reproduces the training centre's staining and does not address this shift. \emph{Over-typical images:} at $w=2$, fidelity exceeds that of real images and STR diversity falls to 0.79. \emph{Pixel-space metrics:} $L_2$ distance is a weak memorisation detector and the NORM diversity ratio of 1.12 reflects contrast rather than variety; the filter is not proof of absent memorisation, and it is weakly selective (0.4\% rejected). \emph{Protocol:} only three seeds, and condition CB was added after the A/B/C validation results. \emph{Resolution:} fine nuclear morphology is lost at $28\times28$.
+
+\subsection{Future Work}
+Stain augmentation or normalisation to address the centre shift; weaker or scheduled guidance; feature-space distances and per-class FID; and 5--10 seeds to settle the CB versus B comparison.
+
+\section{Conclusion}
+A guided class-conditional DDPM trained on only 394--470 images per rare class produces class-faithful patches (99.6\% recognised) with no detected copies of training images. Used alone, these images underperform classic augmentation; combined with it at ratio 3, they give the best external-test macro-F1 (0.857 vs.\ 0.834), a favourable trend that more seeds should confirm. The main obstacle is the shift between clinical centres, which generation does not solve. The generated images are experimental samples, not validated diagnostic data.
+
+\section*{Author Contributions}
+Yassine Nait Ider: data, reduced training set, classifiers and the A/B/C/CB experiments (Sections I, IV, V-classifiers, VIII). Souhaib Madhour: diffusion models, sampler and guidance (Sections II, III, V-DDPM). Siham Essaji: quality filter and evaluation (Sections VI, VII). All authors reviewed the whole paper.
+
+\begin{thebibliography}{15}
+\bibitem{ho2020} J.~Ho, A.~Jain, and P.~Abbeel, ``Denoising diffusion probabilistic models,'' in \emph{Proc. NeurIPS}, 2020.
+\bibitem{nichol2021} A.~Nichol and P.~Dhariwal, ``Improved denoising diffusion probabilistic models,'' in \emph{Proc. ICML}, 2021.
+\bibitem{song2021} J.~Song, C.~Meng, and S.~Ermon, ``Denoising diffusion implicit models,'' in \emph{Proc. ICLR}, 2021.
+\bibitem{dhariwal2021} P.~Dhariwal and A.~Nichol, ``Diffusion models beat GANs on image synthesis,'' in \emph{Proc. NeurIPS}, 2021.
+\bibitem{ho2022} J.~Ho and T.~Salimans, ``Classifier-free diffusion guidance,'' in \emph{NeurIPS Workshop on Deep Generative Models}, 2021.
+\bibitem{ronneberger2015} O.~Ronneberger, P.~Fischer, and T.~Brox, ``U-Net: Convolutional networks for biomedical image segmentation,'' in \emph{Proc. MICCAI}, 2015.
+\bibitem{he2016} K.~He, X.~Zhang, S.~Ren, and J.~Sun, ``Deep residual learning for image recognition,'' in \emph{Proc. CVPR}, 2016.
+\bibitem{kather2019} J.~N. Kather \emph{et al.}, ``Predicting survival from colorectal cancer histology slides using deep learning: A retrospective multicenter study,'' \emph{PLOS Medicine}, 2019.
+\bibitem{yang2023} J.~Yang \emph{et al.}, ``MedMNIST v2: A large-scale lightweight benchmark for 2D and 3D biomedical image classification,'' \emph{Scientific Data}, 2023.
+\bibitem{fridadar2018} M.~Frid-Adar \emph{et al.}, ``GAN-based synthetic medical image augmentation for increased CNN performance in liver lesion classification,'' \emph{Neurocomputing}, 2018.
+\bibitem{kazerouni2023} A.~Kazerouni \emph{et al.}, ``Diffusion models in medical imaging: A comprehensive survey,'' \emph{Medical Image Analysis}, 2023.
+\bibitem{azizi2023} S.~Azizi \emph{et al.}, ``Synthetic data from diffusion models improves ImageNet classification,'' \emph{Trans. Mach. Learn. Res.}, 2023.
+\bibitem{carlini2023} N.~Carlini \emph{et al.}, ``Extracting training data from diffusion models,'' in \emph{Proc. USENIX Security}, 2023.
+\bibitem{somepalli2023} G.~Somepalli \emph{et al.}, ``Diffusion art or digital forgery? Investigating data replication in diffusion models,'' in \emph{Proc. CVPR}, 2023.
+\bibitem{tellez2019} D.~Tellez \emph{et al.}, ``Quantifying the effects of data augmentation and stain color normalization in convolutional neural networks for computational pathology,'' \emph{Medical Image Analysis}, 2019.
+\end{thebibliography}
+
+\end{document}
