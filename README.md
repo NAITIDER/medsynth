@@ -6,6 +6,14 @@ Projet du cours *IA générative visuelle* (5ᵉ année, cycle ingénieur, EMSI)
 
 ![Images réelles et synthétiques](figures/reel_vs_synthetique.png)
 
+## Équipe
+
+| Membre | GitHub | Rôle |
+|---|---|---|
+| Yassine Nait Ider | [@NAITIDER](https://github.com/NAITIDER) | Données, jeu réduit, classifieurs et expériences A/B/C/CB |
+| Souhaib Madhour | [@SouhaibMAD](https://github.com/SouhaibMAD) | Modèles de diffusion, échantillonneur et guidage CFG |
+| Siham Essaji | | Filtre qualité et évaluation |
+
 ## Question de recherche
 
 Des images produites par un DDPM conditionnel par classe, puis filtrées, améliorent-elles le macro-F1 et le rappel des classes rendues artificiellement rares dans PathMNIST, sans copier le jeu d'entraînement ?
