@@ -12,7 +12,7 @@ Projet du cours *IA générative visuelle* (5ᵉ année, cycle ingénieur, EMSI)
 |---|---|---|
 | Yassine Nait Ider | [@NAITIDER](https://github.com/NAITIDER) | Données, jeu réduit, classifieurs et expériences A/B/C/CB |
 | Souhaib Madhour | [@SouhaibMAD](https://github.com/SouhaibMAD) | Modèles de diffusion, échantillonneur et guidage CFG |
-| Siham Essaji | | Filtre qualité et évaluation |
+| Siham Essaji | [@cuervo0102](https://github.com/cuervo0102) | Filtre qualité et évaluation |
 
 ## Question de recherche
 
